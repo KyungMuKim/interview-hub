@@ -138,7 +138,7 @@ const cmBody = c => {
   (window._cm || (window._cm = {}))[c.id] = c;
   if(!isProp(c)) return `<div style="margin-top:6px">${esc(cmText(c))}</div>`;
   const q = propSplit(cmText(c));
-  return `${q.note?`<div style="margin-top:6px">${esc(q.note)}</div>`:""}<div class="prop"><b>✍️ 고쳐 쓴 글 (제안)</b> <span class="small" style="display:inline">${nc(q.prop).toLocaleString()}자 · 공백 제외</span><div class="proptxt">${esc(q.prop)}</div><div class="row" style="margin-top:6px"><button class="btn-ghost btn-sm" onclick="propDiff('${c.id}')">내 글과 비교</button><button class="btn-ghost btn-sm" onclick="propApply('${c.id}')">이 글로 바꾸기</button></div><div id="pd-${c.id}"></div></div>`;
+  return `${q.note?`<div style="margin-top:6px">${esc(q.note)}</div>`:""}<div class="prop"><b>✍️ 고쳐 쓴 글 (제안)</b> <span class="small" style="display:inline">${nc(q.prop).toLocaleString()}자 · 공백 제외</span><div class="proptxt">${esc(q.prop)}</div><div class="row" style="margin-top:6px"><button class="btn-ghost btn-sm" onclick="propDiff('${c.id}')">내 글과 비교</button><button class="btn-ghost btn-sm" onclick="propApply('${c.id}')">이 글로 바꾸기</button><span id="pu-${c.id}">${puBtn(c)}</span></div><div id="pd-${c.id}"></div></div>`;
 };
 /* 어절 단위 비교: 내 글에서 빠지는 부분(dfd), 고쳐 쓴 글에서 새로 들어온 부분(dfi) */
 function wordDiff(a, b){
@@ -152,6 +152,18 @@ function wordDiff(a, b){
   const out = (T, keep, cls) => T.map((x,i)=> !isW(x) || keep.has(i) ? esc(x) : `<span class="${cls}">${esc(x)}</span>`).join("");
   return { a: out(A, keepA, "dfd"), b: out(B, keepB, "dfi"), same: n===m && keepA.size===n };
 }
+/* "이 글로 바꾸기" 되돌리기. 저장 전: 이 기기에 { 코멘트id: {mode:"apply", part, old} } 보관 → 저장할 때 essay_comments.replaced_text(바꾸기 직전 글)에 기록.
+   저장 후: replaced_text로 되돌리고 { mode:"revert" } 보관 → 저장하면 반영 표시를 풀고 replaced_text를 비운다. */
+let PROP_UNDO = { essayId: null, map: {} };
+const puKey = id => `ihPropUndo:${id}`;
+const puGet = essayId => { if(PROP_UNDO.essayId !== essayId){ let m = {}; try{ m = JSON.parse(localStorage.getItem(puKey(essayId))||"{}") || {}; }catch(e){} PROP_UNDO = { essayId, map: m }; } return PROP_UNDO.map; };
+const puSave = essayId => { try{ Object.keys(PROP_UNDO.map).length ? localStorage.setItem(puKey(essayId), JSON.stringify(PROP_UNDO.map)) : localStorage.removeItem(puKey(essayId)); }catch(e){} };
+const puDrop = essayId => { PROP_UNDO = { essayId, map: {} }; puSave(essayId); };
+const puBtn = c => { const ent = puGet(c.essay_id)[c.id];
+  const can = ent ? ent.mode==="apply" : (c.student_status==="applied" && c.replaced_text != null);
+  return can ? `<button class="btn-ghost btn-sm" onclick="propUndo('${c.id}')">↩ 바꾸기 전 글로 되돌리기</button>` : ""; };
+const puRefresh = id => { const c = (window._cm||{})[id], el = document.getElementById("pu-"+id); if(c && el) el.innerHTML = puBtn(c); };
+const reEsc = t => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 let PROP_PENDING = { essayId: null, ids: [] };   // "이 글로 바꾸기"를 누른 코멘트: 저장하면 반영됨으로 표시
 window.propDiff = function(id){
   const c = (window._cm||{})[id], box = document.getElementById("pd-"+id); if(!c || !box) return;
@@ -175,7 +187,31 @@ window.propApply = function(id){
   }
   ta.value = next; ta.dispatchEvent(new Event("input"));
   if(ESSAY_EDIT){ if(PROP_PENDING.essayId !== ESSAY_EDIT.id) PROP_PENDING = { essayId: ESSAY_EDIT.id, ids: [] }; if(!PROP_PENDING.ids.includes(id)) PROP_PENDING.ids.push(id); }
-  const box = document.getElementById("pd-"+id); if(box) box.innerHTML = `<div class="small" style="display:block; color:#166534">바꿨어요. 읽어 보고 <b>저장</b>을 눌러 주세요. (이전 글은 백업 섹션에 있어요)</div>`;
+  puGet(c.essay_id)[id] = { mode: "apply", part: c.part, old }; puSave(c.essay_id); puRefresh(id);
+  const box = document.getElementById("pd-"+id); if(box) box.innerHTML = `<div class="small" style="display:block; color:#166534">바꿨어요. 읽어 보고 <b>저장</b>을 눌러 주세요. (이전 글은 백업 섹션에 있어요. 잘못 눌렀다면 <b>↩ 바꾸기 전 글로 되돌리기</b>를 누르세요)</div>`;
+  draftFlush();
+  ta.scrollIntoView({behavior:"smooth", block:"center"});
+};
+window.propUndo = function(id){
+  const c = (window._cm||{})[id]; if(!c) return;
+  const map = puGet(c.essay_id), ent = map[id];
+  const old = ent && ent.mode==="apply" ? ent.old : c.replaced_text;
+  if(old == null) return alert("되돌릴 글이 남아 있지 않아요. 백업 섹션이나 '이전 버전'에서 찾아 주세요.");
+  const ta = document.getElementById(SLOT_TA[c.part]), bt = document.getElementById("backupText");
+  if(!ta || ta.style.display==="none") return alert("지금 양식에는 이 칸이 없어요. 지원 학교 양식을 확인해 주세요.");
+  const cur = ta.value, edited = nc(cur) > 0 && cur.trim() !== propSplit(cmText(c)).prop && cur.trim() !== String(old).trim();
+  if(!confirm(`[${partName(c.part)}] 칸을 '이 글로 바꾸기'를 누르기 전의 글로 되돌릴까요?` + (edited ? "\n바꾼 뒤에 고친 지금 글은 백업 섹션 맨 아래로 옮겨 둘게요." : "") + "\n되돌린 뒤 저장을 눌러야 확정돼요.")) return;
+  if(bt){
+    let b = bt.value;
+    if(nc(old)) b = b.replace(new RegExp("(^|\\n+)\\[바꾸기 전 글 · [^\\n]*\\]\\n" + reEsc(String(old).trim()) + "(?=\\s*$|\\n\\n)"), "");   // 바꿀 때 백업으로 옮겨 둔 글은 본문으로 돌아가므로 뺀다
+    if(edited) b = b.replace(/\s+$/,"") + (b.trim() ? "\n\n" : "") + `[되돌리기 전 글 · ${partName(c.part)} · ${fmtDT(Date.now()).slice(5)}]\n` + cur.trim();
+    if(b !== bt.value){ bt.value = b; bt.dispatchEvent(new Event("input")); }
+  }
+  ta.value = old; ta.dispatchEvent(new Event("input"));
+  if(ent && ent.mode==="apply") delete map[id]; else map[id] = { mode: "revert", part: c.part };
+  puSave(c.essay_id); puRefresh(id);
+  PROP_PENDING.ids = PROP_PENDING.ids.filter(x=>x!==id);
+  const box = document.getElementById("pd-"+id); if(box) box.innerHTML = `<div class="small" style="display:block; color:#1d4ed8">바꾸기 전 글로 되돌렸어요.${map[id] ? " <b>저장</b>을 눌러야 확정돼요." : ""}</div>`;
   draftFlush();
   ta.scrollIntoView({behavior:"smooth", block:"center"});
 };
@@ -254,11 +290,17 @@ const FORMS = {
     ins: INS("나눔, 배려, 협력, 타인 존중, 규칙준수, 리더십, 책임감, 성실, 세계 시민 의식, 민주 시민 의식 등"),
     notes: ["[요강] <공통 사항>\n학습 과정 및 지원동기, 학습ㆍ진로 계획, 인성 등 제한없이 의미있게 읽은 책을 1권 이상 언급하고, 그 이유나 관련한 활동 등에 대해 구체적으로 작성할 것을 권장합니다.\n※ 자기소개서에서 언급한 독서활동에 대해서는 개별 면접의 질문문항으로 활용될 수 있으니 반드시 자신이 읽어본 책의 이름(저자명) 형식으로 작성합니다.",
             NOTE_ONEBOX] }),
-  "안양외고": ggForm({ word: "지원학교", head: "나의 꿈과 끼, 인성(1,500자 이내)", o1max: 1100, o2max: 400,
+  /* 안양외고: 원서 칸이 두 개 — (학습 과정·지원동기·활동계획·진로계획) 한 칸 + 인성 한 칸 */
+  "안양외고": {
     src: "2027학년도 안양외고 신입생 입학전형 요항 · 자기소개서 서식",
-    o1: O1("지원학교") + "(1100자 이내)",
-    ins: INS_STD + "(400자 이내)",
-    notes: ["안양외고는 두 ○ 발문 아래에 칸이 따로 있어요. 첫 번째 발문은 여기서 두 칸으로 나눠 썼으니 제출할 때 이어 붙이면 돼요."] }),
+    head: "나의 꿈과 끼, 인성(1,500자 이내)", total: 1500,
+    groups: [
+      { t: "", p: O1("지원학교") + "(1100자 이내)", max: 1100, kind: "max", tall: true,
+        slots: [["1", "학습 과정과 느낀 점 · 지원동기 · 입학 후 활동계획 · 졸업 후 진로계획"]] },
+      { t: "", p: INS_STD + "(400자 이내)", max: 400, kind: "max", slots: [["3", "인성"]] }
+    ],
+    notes: ["안양외고는 원서와 똑같이 칸이 두 개예요. 첫 번째 칸에는 학습 과정, 지원동기, 입학 후 활동계획, 졸업 후 진로계획을 한 편으로 이어서 쓰고, 인성은 두 번째 칸에 따로 써 주세요."]
+  },
   "서울국제고": ggForm({ word: "본교", head: "나의 꿈과 끼, 인성(1,500자(띄어쓰기 제외) 이내)",
     src: "2027학년도 서울국제고 자기소개서 양식",
     ins: INS("배려, 나눔, 협력, 타인존중, 규칙 준수 등") }),
@@ -742,6 +784,7 @@ window.openEssay = async function(essayId, override){
     draft = null;
   }
   if(prev && !differs(prev)){ draftDrop(essayId, ":prev"); prev = null; }
+  if(!draft) puDrop(essayId);   // 저장 전 '이 글로 바꾸기' 표시는 임시보관 글과 운명을 같이한다
   let draftNote = "", fromDraft = null;
   if(draft){
     fromDraft = draftOverride(draft);
@@ -755,10 +798,10 @@ window.openEssay = async function(essayId, override){
   const used = formSlots(f);
   const extra = ["1","2","3"].filter(s=>!used.includes(s) && nc(e[SLOT_COL[s]])>0);
   const hidden = ["1","2","3"].filter(s=>!used.includes(s) && !extra.includes(s));
-  const ta = (s, ph, gi) => `<textarea id="${SLOT_TA[s]}" data-slot="${s}" style="min-height:${f.groups.length===1&&!f.isDefault?320:180}px" ${ph?`placeholder="${esc(ph)}"`:""}>${esc(e[SLOT_COL[s]]||"")}</textarea><div class="cnt" ${gi!=null?`id="cg${gi}" style="font-weight:600"`:`id="cs${s}"`}></div>${commentsFor(comments,s)}`;
+  const ta = (s, ph, gi, tall) => `<textarea id="${SLOT_TA[s]}" data-slot="${s}" style="min-height:${tall||(f.groups.length===1&&!f.isDefault)?320:180}px" ${ph?`placeholder="${esc(ph)}"`:""}>${esc(e[SLOT_COL[s]]||"")}</textarea><div class="cnt" ${gi!=null?`id="cg${gi}" style="font-weight:600"`:`id="cs${s}"`}></div>${commentsFor(comments,s)}`;
   const groupsHtml = f.groups.map((g,gi)=>`
     ${g.t||g.p?ygBox(g.t, g.p):""}
-    ${g.slots.map(([s,l])=>`${(g.slots.length>1||f.isDefault||!g.t)?`<div class="slab">${esc(l)}</div>`:""}${ta(s, g.ph, g.slots.length===1&&g.max?gi:null)}`).join("")}
+    ${g.slots.map(([s,l])=>`${(g.slots.length>1||f.isDefault||!g.t)?`<div class="slab">${esc(l)}</div>`:""}${ta(s, g.ph, g.slots.length===1&&g.max?gi:null, g.tall)}`).join("")}
     ${g.slots.length>1?`<div class="cnt" id="cg${gi}" style="font-weight:700"></div>`:""}`).join("");
   const extraHtml = extra.length ? `
     <div class="flag amber">아래 칸은 ${esc(f.key)} 양식에 없는 칸이에요. 예전에 쓴 글이 남아 있어 보여 줘요. 필요한 내용은 위 칸으로 옮기고, 이 칸을 비운 뒤 저장하면 사라져요. (지금은 본문 합계에 들어가 있어요)</div>
@@ -860,10 +903,15 @@ window.saveEssay = async function(essayId){
   const { error: e2 } = await sb.from("essay_revisions").insert({ essay_id: essayId, content, content2, content3, backup_content: backup });
   if(e2) err(e2);
   draftDrop(essayId);
-  if(PROP_PENDING.essayId === essayId && PROP_PENDING.ids.length){
-    await sb.from("essay_comments").update({ student_status: "applied", student_status_at: new Date().toISOString() }).in("id", PROP_PENDING.ids);
-    PROP_PENDING = { essayId: null, ids: [] };
+  const pu = { ...puGet(essayId) }, now = new Date().toISOString();
+  if(PROP_PENDING.essayId === essayId) PROP_PENDING.ids.forEach(id=>{ if(!pu[id]) pu[id] = { mode: "apply" }; });
+  for(const [id, ent] of Object.entries(pu)){
+    const upd = ent.mode==="revert" ? { student_status: "seen", student_status_at: now, replaced_text: null }
+      : { student_status: "applied", student_status_at: now, ...(ent.old != null ? { replaced_text: ent.old } : {}) };
+    await sb.from("essay_comments").update(upd).eq("id", id);
   }
+  puDrop(essayId);
+  PROP_PENDING = { essayId: null, ids: [] };
   alert("저장했어요! (이전 버전도 함께 보관됩니다)");
   openEssay(essayId);
 };
